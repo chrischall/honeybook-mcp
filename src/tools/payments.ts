@@ -1,6 +1,14 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { minifiedResult, schemaOrigin, UNTRUSTED_CONTENT_RULE, untrustedEnvelope } from '@chrischall/mcp-utils';
+import {
+  asNumber,
+  asString,
+  briefLine,
+  briefResult,
+  minifiedResult,
+  schemaOrigin,
+  toIsoDateUtc,
+} from '@chrischall/mcp-utils';
 import { apiPath, getActiveClient } from '../client.js';
 import type { ToolResult } from '../types.js';
 import { moneyMeta } from './hints.js';
@@ -9,43 +17,39 @@ import type { HoneyBookDeps, ProjectDirectory } from './project-labels.js';
 
 type Raw = Record<string, unknown>;
 
-function num(v: unknown): number | undefined {
-  return typeof v === 'number' ? v : undefined;
-}
-
-const BRIEF_MAX = 120;
 const BRIEF_WHO_WROTE = 'File titles and payment descriptions are written by your vendor.';
 
-function text(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined;
-}
-
-/** A due date as `YYYY-MM-DD`, or undefined when there is none to read. */
+/**
+ * A due date as `YYYY-MM-DD`, or undefined when there is none to read.
+ *
+ * HoneyBook sends a due date as a DATE at midnight UTC
+ * (`2026-06-01T00:00:00.000+00:00`), so the head is read lexically, never as
+ * an instant in the user's zone (which is what `briefDate` does with a zoned
+ * string, and would move every due date a day early west of UTC).
+ */
 function isoDate(v: unknown): string | undefined {
-  const s = text(v);
+  const s = asString(v, { trim: true });
   if (!s) return undefined;
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
   const t = Date.parse(s);
-  return Number.isNaN(t) ? undefined : new Date(t).toISOString().slice(0, 10);
+  return Number.isNaN(t) ? undefined : toIsoDateUtc(new Date(t));
 }
 
 /**
- * One payment as one line, `title — <ISO date | no date> — <status>`, at most
- * 120 characters (the title is shortened). The title is the file it is on,
- * the payment's own description and its amount; the status is `paid`,
- * `pending` (HoneyBook is still settling it), `overdue` (unpaid past its due
- * date, against `todayIso`) or `unpaid`. A title starting with `-- ` or `\` is
- * escaped with one leading `\`, so a vendor's file title can never read as a
- * note line (the gateway strips that one backslash after its note check).
+ * One payment as one brief line (`briefLine`: `title — <ISO date | no date> —
+ * <status>`, at most 120 characters, the title shortened first and escaped
+ * when it would read as a note). The title is the file it is on, the
+ * payment's own description and its amount; the status is `paid`, `pending`
+ * (HoneyBook is still settling it), `overdue` (unpaid past its due date,
+ * against `todayIso`) or `unpaid`.
  */
 export function briefPaymentLine(file: Raw, payment: Raw, todayIso: string = today()): string {
-  const fileTitle = text(file.file_title);
-  const description = text(payment.count_description) ?? text(payment.description);
-  const amount = num(payment.amount) ?? num(payment.grand_total);
-  const currency = text(file.currency);
+  const fileTitle = asString(file.file_title, { trim: true });
+  const description = asString(payment.count_description, { trim: true }) ?? asString(payment.description, { trim: true });
+  const amount = asNumber(payment.amount) ?? asNumber(payment.grand_total);
+  const currency = asString(file.currency, { trim: true });
   let title = [fileTitle, description].filter(Boolean).join(': ') || '(untitled)';
   if (amount !== undefined) title += ` (${amount}${currency ? ` ${currency}` : ''})`;
-  if (title.startsWith('-- ') || title.startsWith('\\')) title = `\\${title}`;
   const due = isoDate(payment.due_date);
   const status = payment.is_paid
     ? 'paid'
@@ -54,10 +58,7 @@ export function briefPaymentLine(file: Raw, payment: Raw, todayIso: string = tod
       : due !== undefined && due < todayIso
         ? 'overdue'
         : 'unpaid';
-  const tail = ` — ${due ?? 'no date'} — ${status}`;
-  const room = BRIEF_MAX - tail.length;
-  const shown = title.length > room ? `${title.slice(0, Math.max(room - 1, 0))}…` : title;
-  return `${shown}${tail}`;
+  return briefLine({ title, date: due, status });
 }
 
 /**
@@ -88,9 +89,7 @@ export async function listPayments(
     });
     // File titles and payment descriptions are the vendor's text, so the lines
     // ride the fleet's untrusted-data envelope as `data: string[]`.
-    return minifiedResult(
-      untrustedEnvelope(lines.length > 0 ? lines : ['-- none'], { note: `${BRIEF_WHO_WROTE} ${UNTRUSTED_CONTENT_RULE}` })
-    );
+    return briefResult(lines, { whoWrote: BRIEF_WHO_WROTE });
   }
   // Totals are kept PER CURRENCY: each file names its own, and a workspace
   // can mix them, so one bare number would be in no currency at all.
@@ -99,7 +98,7 @@ export async function listPayments(
     const container = (f.payments_container ?? null) as Raw | null;
     const currency = typeof f.currency === 'string' && f.currency ? f.currency : 'unknown';
     const payments = (Array.isArray(container?.payments) ? (container!.payments as Raw[]) : []).map((p) => {
-      const amount = num(p.amount) ?? num(p.grand_total) ?? 0;
+      const amount = asNumber(p.amount) ?? asNumber(p.grand_total) ?? 0;
       const t = (totals[currency] ??= { paid: 0, unpaid: 0 });
       if (p.is_paid) t.paid += amount;
       else t.unpaid += amount;

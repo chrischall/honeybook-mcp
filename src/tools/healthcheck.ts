@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { registerCredentialHealthcheckTool } from '@chrischall/mcp-utils/healthcheck';
+import { messageOf } from '@chrischall/mcp-utils';
 import { apiPath, getActiveClient, isNoPortalSessionError, noPortalSessionError } from '../client.js';
 import { sessionStore } from '../sessions.js';
 import { flowStore } from '../flows.js';
@@ -50,7 +51,7 @@ export function registerHealthcheckTools(server: McpServer): void {
       return client.request('GET', apiPath`/api/v2/users/${client.scope.userId}/payment_methods`);
     },
     classifyThrown: (err) => {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = messageOf(err);
       // "No portal session" is NOT a rejection — there was nothing to reject.
       // It has to be excluded explicitly because the message names
       // `use_magic_link` as the FIX, and the regex below matches that literal

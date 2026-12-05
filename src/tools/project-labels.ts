@@ -10,7 +10,7 @@
  * (never an empty one, which is invalid JSON Schema), and the tool works by
  * workspace id as before.
  */
-import { McpToolError } from '@chrischall/mcp-utils';
+import { McpToolError, withTimeoutOr } from '@chrischall/mcp-utils';
 import { getActiveClient } from '../client.js';
 import { sessionStore, vendorPortalSubdomain } from '../sessions.js';
 
@@ -129,18 +129,6 @@ export async function loadProjectDirectory(
   list: () => Promise<ProjectRow[]> = listAllProjects,
   timeoutMs: number = PROJECT_LIST_TIMEOUT_MS,
 ): Promise<ProjectDirectory | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), timeoutMs);
-    timer.unref();
-  });
-  const listing = Promise.resolve()
-    .then(list)
-    .then(buildProjectDirectory)
-    .catch(() => null);
-  try {
-    return await Promise.race([listing, deadline]);
-  } finally {
-    clearTimeout(timer);
-  }
+  const listing = Promise.resolve().then(list).then(buildProjectDirectory);
+  return withTimeoutOr(listing, timeoutMs, null);
 }

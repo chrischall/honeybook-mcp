@@ -1,24 +1,19 @@
 // Global test setup — runs before any test module is imported.
 //
-// The exported `sessionStore` singleton in `src/sessions.ts` persists captured
-// sessions to disk. By default that path is the developer's REAL credential
-// store (`~/.honeybook-mcp/sessions.json`), so any test that exercises the
-// capture/persist flow (e.g. tests/auth.test.ts) would clobber and read the
-// user's actual session state.
-//
-// We point `HONEYBOOK_SESSIONS_DIR` at a throwaway temp dir BEFORE `src/*` is
-// imported (setupFiles run before the test file's own imports are evaluated),
-// so the singleton is constructed against an isolated directory. The temp dir
-// is removed after the whole run.
+// `src/sessions.ts` builds its `sessionStore` singleton at import time from
+// `HONEYBOOK_SESSIONS_DIR`, defaulting to the developer's REAL credential store
+// (`~/.honeybook-mcp`). So the temp dir is applied NOW, before `src/*` is
+// imported (isolateStateDir re-applies it before every test), and the home
+// tripwire fails the suite if a test ever writes the real store anyway.
+import { CONFIRM_ENV_KEYS, installHomeLeakGuard, isolateStateDir } from '@chrischall/mcp-utils/test';
 
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll } from 'vitest';
-
-const tempSessionsDir = mkdtempSync(join(tmpdir(), 'honeybook-mcp-test-'));
-process.env.HONEYBOOK_SESSIONS_DIR = tempSessionsDir;
-
-afterAll(() => {
-  rmSync(tempSessionsDir, { recursive: true, force: true });
+const { dir, realHome } = isolateStateDir({
+  prefix: 'honeybook-mcp-test-',
+  env: { HONEYBOOK_SESSIONS_DIR: (d) => d },
 });
+process.env.HONEYBOOK_SESSIONS_DIR = dir;
+installHomeLeakGuard({ home: realHome, stateDirs: ['.honeybook-mcp'] });
+
+// A confirm mode set in the developer's shell must not change what the
+// confirm-flow tests see; each file restores them with restoreEnvAfterEach.
+for (const key of CONFIRM_ENV_KEYS) delete process.env[key];

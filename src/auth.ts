@@ -66,8 +66,7 @@
 
 import { bootstrap } from '@fetchproxy/bootstrap';
 import { bridgeErrorInfo } from '@chrischall/mcp-utils/fetchproxy';
-import { parseBoolEnv } from '@chrischall/mcp-utils';
-import { isBrowserCapabilityGap } from './bridge-errors.js';
+import { messageOf, parseBoolEnv } from '@chrischall/mcp-utils';
 import { SERVER_NAME, VERSION } from './version.js';
 import { sessionStore, normalizeOrigin, vendorPortalSubdomain } from './sessions.js';
 import type { CapturedSession } from './types.js';
@@ -196,9 +195,9 @@ export async function captureSessionViaFetchproxy(opts: CaptureOpts): Promise<Ca
         `HoneyBook auth: ContextMint Bridge is down (its service worker was unreachable after retry). ${bridgeError.hint ?? ''}`.trimEnd()
       );
     }
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = messageOf(e);
     // The paired browser lacks a capability we declared; the message carries the remedy.
-    if (bridgeError.type === 'capability_unavailable' || isBrowserCapabilityGap(e)) {
+    if (bridgeError.type === 'capability_unavailable') {
       throw new Error(`HoneyBook auth: ${msg}`);
     }
     // We asked for a capability we never declared — our bug, not the user's

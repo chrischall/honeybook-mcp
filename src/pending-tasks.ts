@@ -1,5 +1,5 @@
-import { throwIfCancelled } from '@chrischall/mcp-utils';
-import { cancellableDelay, isHoneyBookTimeoutError, type HbMethod } from './client.js';
+import { cancellableSleep, throwIfCancelled } from '@chrischall/mcp-utils';
+import { isHoneyBookTimeoutError, type HbMethod } from './client.js';
 
 /**
  * HoneyBook's "client pending task" protocol.
@@ -149,7 +149,7 @@ export async function runClientPendingTask<T = unknown>(
     // itself is not cancelled — HoneyBook offers no cancel — only our wait.
     throwIfCancelled();
     if (poll > 0 && pendingTaskPolling.intervalMs > 0) {
-      await cancellableDelay(pendingTaskPolling.intervalMs);
+      await cancellableSleep(pendingTaskPolling.intervalMs);
     }
     const raw = await client.request<ClientPendingTask[] | ClientPendingTask | null>(
       'GET',

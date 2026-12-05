@@ -7,7 +7,8 @@ import {
   formatApiError,
   withAmbientCancellation,
   currentCallSignal,
-  detectEdgeBlock,
+  assertNotEdgeBlocked,
+  cancellableSleep,
   EdgeBlockedError,
   createApiClient,
   RequestTimeoutError,
@@ -83,23 +84,6 @@ export async function withHbTimeout<T>(what: string, fn: (signal: AbortSignal) =
   }
 }
 
-/** A delay that ends early, rejecting, when the tool call is cancelled. */
-export function cancellableDelay(ms: number): Promise<void> {
-  const signal = currentCallSignal();
-  return new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal!.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
 export async function fetchApiVersion(): Promise<number> {
   const override = readEnvVar('HONEYBOOK_API_VERSION');
   if (override) {
@@ -114,7 +98,11 @@ export async function fetchApiVersion(): Promise<number> {
   const text = await withHbTimeout('GET /api/gon', async (signal) => {
     const res = await fetch(`${API_BASE}/api/gon?callback=parseGon`, { signal });
     const body = await res.text();
-    throwIfEdgeBlocked(res.status, body, res.headers, 'GET', '/api/gon');
+    // A CDN/WAF refusal page never reached HoneyBook, so the session was never
+    // judged: it must not read as an expired session or as rate-limiting.
+    if (res.status >= 400) {
+      assertNotEdgeBlocked({ status: res.status, body, headers: res.headers }, { service: 'HoneyBook', method: 'GET', path: '/api/gon' });
+    }
     if (!res.ok) {
       throw new HoneyBookApiError(
         formatApiError(res.status, 'GET', '/api/gon', body, { service: 'HoneyBook' }),
@@ -206,25 +194,6 @@ export function isHoneyBookApiError(err: unknown): err is HoneyBookApiError {
       err !== null &&
       (err as { honeyBookApiError?: unknown }).honeyBookApiError === true)
   );
-}
-
-/**
- * Throw {@link EdgeBlockedError} when an unsuccessful response is a CDN/WAF
- * refusal page rather than HoneyBook's own answer. Such a request never reached
- * HoneyBook, so the session was never judged: it must not read as an expired
- * session (which sends the user to re-capture a working one) or as HoneyBook
- * rate-limiting, and it must not be retried as if it were.
- */
-function throwIfEdgeBlocked(
-  status: number,
-  body: string,
-  headers: Headers,
-  method: string,
-  path: string
-): void {
-  if (status < 400) return;
-  const edge = detectEdgeBlock({ status, body, headers });
-  if (edge) throw new EdgeBlockedError(status, edge.vendor, { service: 'HoneyBook', method, path });
 }
 
 /**
@@ -342,7 +311,7 @@ export async function hbApiRequest<T>(
     } catch (err) {
       if (err instanceof RateLimitRetry) {
         state.rateRetried = true;
-        await cancellableDelay(2000);
+        await cancellableSleep(2000);
         continue;
       }
       if (err instanceof RequestTimeoutError) throw new HoneyBookTimeoutError(what, httpTimeouts.requestMs);

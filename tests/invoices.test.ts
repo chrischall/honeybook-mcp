@@ -2,7 +2,14 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { createTestHarness, type TestHarness } from '@chrischall/mcp-utils/test';
 import * as clientModule from '../src/client.js';
 import { registerInvoiceTools } from '../src/tools/invoices.js';
-import { bodyOf, callConfirmed, restoreConfirmEnv, textOf } from './confirm-helpers.js';
+import {
+  callConfirmed,
+  CONFIRM_ENV_KEYS,
+  confirmPreview,
+  parseToolResult,
+  restoreEnvAfterEach,
+  textOf,
+} from '@chrischall/mcp-utils/test';
 
 const INVOICE = {
   _id: 'inv1',
@@ -19,7 +26,7 @@ describe('pay_invoice', () => {
   };
   let harness: TestHarness;
 
-  restoreConfirmEnv();
+  restoreEnvAfterEach(CONFIRM_ENV_KEYS);
 
   beforeEach(async () => {
     fakeClient = {
@@ -44,7 +51,7 @@ describe('pay_invoice', () => {
   it('phase 1 returns a preview and a token, not the deep link', async () => {
     fakeClient.request.mockResolvedValue(INVOICE);
     const result = await harness.callTool('pay_invoice', { file_id: 'inv1' });
-    const out = bodyOf(result);
+    const out = parseToolResult<any>(result);
     expect(out.status).toBe('confirmation-required');
     expect(out.confirmToken).toEqual(expect.any(String));
     expect(out.preview).toMatchObject({ file_id: 'inv1', file_title: 'Deposit Invoice', status: 'open' });
@@ -53,7 +60,7 @@ describe('pay_invoice', () => {
 
   it('phase 2 with the token returns the deep link', async () => {
     fakeClient.request.mockResolvedValue(INVOICE);
-    const { result } = await callConfirmed(harness, 'pay_invoice', { file_id: 'inv1' });
+    const result = await callConfirmed(harness, 'pay_invoice', { file_id: 'inv1' });
     expect(textOf(result)).toContain(DEEP_LINK);
   });
 
@@ -66,18 +73,19 @@ describe('pay_invoice', () => {
 
   it('warns when invoice has a pending payment (but still returns deep link)', async () => {
     fakeClient.request.mockResolvedValue({ ...INVOICE, has_pending_payment: true });
-    const { preview, result } = await callConfirmed(harness, 'pay_invoice', { file_id: 'inv1' });
+    const preview = (await confirmPreview(harness, 'pay_invoice', { file_id: 'inv1' })) as any;
+    const result = await harness.callTool('pay_invoice', { file_id: 'inv1', confirmToken: preview.confirmToken });
     expect(preview.preview.has_pending_payment).toBe(true);
     expect(textOf(result)).toMatch(/pending payment/);
   });
 
   it('refuses a token when the invoice changed between the phases (DRAFT_CHANGED)', async () => {
     fakeClient.request.mockResolvedValueOnce(INVOICE);
-    const phase1 = bodyOf(await harness.callTool('pay_invoice', { file_id: 'inv1' }));
+    const phase1 = parseToolResult<any>(await harness.callTool('pay_invoice', { file_id: 'inv1' }));
     fakeClient.request.mockResolvedValueOnce({ ...INVOICE, file_title: 'Final Balance Invoice' });
     const result = await harness.callTool('pay_invoice', { file_id: 'inv1', confirmToken: phase1.confirmToken });
     expect(result.isError).toBe(true);
-    expect(bodyOf(result).error).toBe('DRAFT_CHANGED');
+    expect(parseToolResult<any>(result).error).toBe('DRAFT_CHANGED');
     expect(textOf(result)).not.toContain(DEEP_LINK);
   });
 
@@ -85,7 +93,7 @@ describe('pay_invoice', () => {
     process.env.MCP_CONFIRM_MODE = 'refuse';
     fakeClient.request.mockResolvedValue(INVOICE);
     const result = await harness.callTool('pay_invoice', { file_id: 'inv1' });
-    expect(bodyOf(result)).toMatchObject({ reason: 'confirmation-unsupported', dispatched: false });
+    expect(parseToolResult<any>(result)).toMatchObject({ reason: 'confirmation-unsupported', dispatched: false });
     expect(textOf(result)).not.toContain(DEEP_LINK);
   });
 
