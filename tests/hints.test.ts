@@ -234,6 +234,25 @@ describe('list_payments view: "brief"', () => {
   });
 });
 
+describe('briefPaymentLine on the shared brief contract', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('reads a midnight-UTC due date as the date it names, whatever the user zone', () => {
+    vi.stubEnv('MCP_USER_TZ', 'America/Los_Angeles');
+    expect(briefPaymentLine({ file_title: 'Gala' }, { due_date: '2026-06-01T00:00:00.000+00:00' }, '2026-03-01')).toBe(
+      'Gala — 2026-06-01 — unpaid'
+    );
+  });
+
+  it('escapes a bare "--" title, which the date tail would otherwise turn into a note', () => {
+    expect(briefPaymentLine({ file_title: '--' }, {}, '2026-03-01')).toBe('\\-- — no date — unpaid');
+  });
+
+  it('flattens a multi-line vendor title onto one line', () => {
+    expect(briefPaymentLine({ file_title: 'Spring\nGala' }, {}, '2026-03-01')).toBe('Spring Gala — no date — unpaid');
+  });
+});
+
 describe('project labels on list_payments’ workspace_id', () => {
   const ROWS: ProjectRow[] = [
     { label: 'Spring Gala', workspace_id: 'aaaaaaaaaaaaaaaaaaaaaaaa', origin: 'https://vendor-one.hbportal.co' },
