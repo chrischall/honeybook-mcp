@@ -1,8 +1,16 @@
 // Context-group hints (`_meta.mint`, the mcp-host context-groups contract),
 // asserted against the SERVED tool list — what a host actually sees — for
 // every registrar the server runs, so a new tool cannot skip the decision.
+// The contract rules are the fleet kit's (expectMintHintContract); the intent
+// table below is this server's decision.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createTestHarness } from '@chrischall/mcp-utils/test';
+import {
+  createTestHarness,
+  expectMintHintContract,
+  listRegisteredTools,
+  mintHintReport,
+  type ListedTool,
+} from '@chrischall/mcp-utils/test';
 import * as clientModule from '../src/client.js';
 import { registrars } from '../src/tools/index.js';
 import {
@@ -15,31 +23,13 @@ import { briefPaymentLine } from '../src/tools/payments.js';
 import { listAllProjects } from '../src/tools/project-labels.js';
 import { sessionStore } from '../src/sessions.js';
 
-type Listed = {
-  name: string;
-  annotations?: { readOnlyHint?: boolean };
-  inputSchema: { properties?: Record<string, any>; required?: string[] };
-  _meta?: { mint?: Record<string, any> };
-};
+type Listed = ListedTool & { inputSchema: { properties?: Record<string, any> }; _meta?: { mint?: Record<string, any> } };
 
 async function served(projects: ProjectDirectory | null = null): Promise<Listed[]> {
-  const h = await createTestHarness((server) => {
-    for (const register of registrars) register(server, { projects });
-  });
-  try {
-    // The raw tools/list reply: the harness's listTools() summary drops _meta.
-    return (await h.client.listTools()).tools as Listed[];
-  } finally {
-    await h.close();
-  }
+  return (await listRegisteredTools(registrars.map((r) => (s: Parameters<typeof r>[0]) => r(s, { projects })))) as Listed[];
 }
 
-const DOMAINS = ['school', 'home', 'work', 'family', 'health', 'money', 'travel', 'food'];
-const INTENTS = ['whats-new', 'whats-due', 'whats-on', 'lookup', 'turn-on-off', 'send', 'change', 'other'];
-const CANONICAL_INTENTS = ['whats-new', 'whats-due', 'whats-on'];
-const KEYS = ['domain', 'intent', 'canonical', 'subject', 'when', 'aliases'];
-
-/** The intent every tool declares — this table is the assertion. */
+/** The intent every tool declares — this table is the decision; the kit checks the contract. */
 const EXPECTED_INTENT: Record<string, string> = {
   use_magic_link: 'other',
   list_active_sessions: 'lookup',
@@ -64,66 +54,44 @@ const EXPECTED_INTENT: Record<string, string> = {
   list_payments: 'whats-due',
 };
 
+function byIntent(table: Record<string, string>): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [name, intent] of Object.entries(table)) (out[intent] ??= []).push(name);
+  for (const names of Object.values(out)) names.sort();
+  return out;
+}
+
 const BRIEF_LINE = /^.+ — (\d{4}-\d{2}-\d{2}|no date) — (paid|pending|unpaid|overdue)$/;
 
 describe('_meta.mint on the served tool list', () => {
-  it('names every served tool, so a new tool cannot skip the decision', async () => {
-    const names = (await served()).map((t) => t.name).sort();
-    expect(names).toEqual([...Object.keys(EXPECTED_INTENT), 'honeybook_healthcheck'].sort());
+  it('every hint meets the mcp-host contract, all in the money group', async () => {
+    expectMintHintContract(await served(), { prefix: 'honeybook', domain: 'money' });
   });
 
-  it('every tool but the healthcheck is in the money group with the intent that fits', async () => {
-    for (const t of await served()) {
-      const m = t._meta?.mint;
-      if (t.name === 'honeybook_healthcheck') {
-        // Registered by mcp-utils, which takes no _meta: it joins no group.
-        expect(m, t.name).toBeUndefined();
-        continue;
-      }
-      expect(m, t.name).toBeDefined();
-      expect(Object.keys(m!).filter((k) => !KEYS.includes(k)), t.name).toEqual([]);
-      expect(DOMAINS).toContain(m!.domain);
-      expect(m!.domain, t.name).toBe('money');
-      expect(INTENTS, t.name).toContain(m!.intent);
-      expect(m!.intent, t.name).toBe(EXPECTED_INTENT[t.name]);
-    }
+  it('every tool declares the intent in the table, so a new tool cannot skip the decision', async () => {
+    const report = mintHintReport(await served(), { prefix: 'honeybook', domain: 'money' });
+    const sorted = Object.fromEntries(Object.entries(report.byIntent).map(([k, v]) => [k, [...v].sort()]));
+    expect(sorted).toEqual(byIntent(EXPECTED_INTENT));
   });
 
-  it('every hint is shaped per the host contract', async () => {
+  it('the healthcheck joins no group', async () => {
+    const hc = (await served()).find((t) => t.name === 'honeybook_healthcheck');
+    expect(hc).toBeDefined();
+    expect(hc!._meta?.mint).toBeUndefined();
+  });
+
+  it('no alias is a tool name', async () => {
     for (const t of await served()) {
-      const m = t._meta?.mint;
-      if (!m) continue;
-      const props = t.inputSchema.properties ?? {};
-      if ('canonical' in m) {
-        expect(m.canonical, t.name).toBe(true);
-        expect(t.annotations?.readOnlyHint, t.name).toBe(true);
-        expect(CANONICAL_INTENTS, t.name).toContain(m.intent);
-      }
-      if ('subject' in m) expect(props, t.name).toHaveProperty(m.subject);
-      if ('when' in m) {
-        expect(Object.keys(m.when).sort(), t.name).toEqual(['end', 'start']);
-        expect(props, t.name).toHaveProperty(m.when.start);
-        expect(props, t.name).toHaveProperty(m.when.end);
-      }
-      if ('aliases' in m) {
-        expect(m.aliases.length, t.name).toBeLessThanOrEqual(8);
-        for (const a of m.aliases as string[]) {
-          expect(a.length, t.name).toBeLessThanOrEqual(40);
-          expect(a, t.name).toBe(a.toLowerCase());
-          expect(EXPECTED_INTENT, `${t.name}: alias "${a}" is a tool name`).not.toHaveProperty(a);
-        }
+      for (const a of (t._meta?.mint?.aliases ?? []) as string[]) {
+        expect(EXPECTED_INTENT, `${t.name}: alias "${a}" is a tool name`).not.toHaveProperty(a);
       }
     }
   });
 
-  it('marks at most one canonical read per what’s-new/due/on: the payment schedule for what’s due', async () => {
+  it('the one canonical read is the payment schedule, for what’s due', async () => {
     const tools = await served();
-    const canonical = tools.filter((t) => t._meta?.mint?.canonical === true);
-    for (const intent of CANONICAL_INTENTS) {
-      expect(canonical.filter((t) => t._meta!.mint!.intent === intent).length, intent).toBeLessThanOrEqual(1);
-    }
-    expect(canonical.map((t) => [t.name, t._meta!.mint!.intent])).toEqual([['list_payments', 'whats-due']]);
-    expect(canonical[0]._meta!.mint).toEqual({
+    expect(mintHintReport(tools, { prefix: 'honeybook' }).canonical).toEqual(['list_payments']);
+    expect(tools.find((t) => t.name === 'list_payments')!._meta!.mint).toEqual({
       domain: 'money',
       intent: 'whats-due',
       canonical: true,

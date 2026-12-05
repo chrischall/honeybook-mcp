@@ -8,7 +8,14 @@ import {
   bodyToHtml,
   registerMessageTools,
 } from '../src/tools/messages.js';
-import { bodyOf, callConfirmed, restoreConfirmEnv, textOf } from './confirm-helpers.js';
+import {
+  callConfirmed,
+  CONFIRM_ENV_KEYS,
+  confirmPreview,
+  parseToolResult,
+  restoreEnvAfterEach,
+  textOf,
+} from '@chrischall/mcp-utils/test';
 import { scrubVendorSecrets, summarizeActivity } from '../src/feed.js';
 import { pendingTaskPolling } from '../src/pending-tasks.js';
 import { makeFeed, WORKSPACE_ID, VENDOR_ID, CLIENT_ID, ME_ID } from './fixtures/feed.js';
@@ -328,7 +335,7 @@ describe('messages tools', () => {
 
   describe('send_message', () => {
     let harness: TestHarness;
-    restoreConfirmEnv();
+    restoreEnvAfterEach(CONFIRM_ENV_KEYS);
 
     beforeEach(async () => {
       harness = await createTestHarness((server) => registerMessageTools(server));
@@ -341,7 +348,7 @@ describe('messages tools', () => {
 
     it('phase 1 previews recipients, subject and body without sending', async () => {
       fakeClient.request.mockResolvedValueOnce(makeFeed());
-      const out = bodyOf(
+      const out = parseToolResult<any>(
         await harness.callTool('send_message', { workspace_id: WORKSPACE_ID, subject: 'Question', body: 'Hi Ivy' })
       );
       expect(out.status).toBe('confirmation-required');
@@ -378,12 +385,12 @@ describe('messages tools', () => {
             pending_task_result: { workspaces: { result: { failed: false, send_results: [{ success: true }] } } },
           },
         ]);
-      const { result } = await callConfirmed(harness, 'send_message', {
+      const result = await callConfirmed(harness, 'send_message', {
         workspace_id: WORKSPACE_ID,
         subject: 'Question',
         body: 'Hi Ivy,\nQuick one.',
       });
-      const out = bodyOf(result);
+      const out = parseToolResult<any>(result);
       expect(out.status).toBe('sent');
       expect(out.task_id).toBe('task1');
 
@@ -419,13 +426,13 @@ describe('messages tools', () => {
             pending_task_result: { workspaces: { result: { failed: false, send_results: [{ success: true }] } } },
           },
         ]);
-      const { result } = await callConfirmed(harness, 'send_message', {
+      const result = await callConfirmed(harness, 'send_message', {
         workspace_id: WORKSPACE_ID,
         subject: 'Question',
         body: 'Hi Ivy,\n\n- **Friday** delivery\n- [contract](https://x.co/c)',
         format: 'markdown',
       });
-      expect(bodyOf(result).status).toBe('sent');
+      expect(parseToolResult<any>(result).status).toBe('sent');
       const post = fakeClient.request.mock.calls[2];
       expect(post[2].task_data.html_body).toBe(
         '<p>Hi Ivy,</p><ul><li><strong>Friday</strong> delivery</li><li><a href="https://x.co/c">contract</a></li></ul>'
@@ -434,7 +441,7 @@ describe('messages tools', () => {
 
     it('refuses a token when the body changed between the phases (DRAFT_CHANGED) and sends nothing', async () => {
       fakeClient.request.mockResolvedValue(makeFeed());
-      const phase1 = bodyOf(
+      const phase1 = parseToolResult<any>(
         await harness.callTool('send_message', { workspace_id: WORKSPACE_ID, subject: 'Q', body: 'Hi' })
       );
       const res = await harness.callTool('send_message', {
@@ -444,13 +451,13 @@ describe('messages tools', () => {
         confirmToken: phase1.confirmToken,
       });
       expect(res.isError).toBe(true);
-      expect(bodyOf(res).error).toBe('DRAFT_CHANGED');
+      expect(parseToolResult<any>(res).error).toBe('DRAFT_CHANGED');
       expect(posts()).toHaveLength(0);
     });
 
     it('refuses a token when the recipients changed between the phases (DRAFT_CHANGED)', async () => {
       fakeClient.request.mockResolvedValueOnce(makeFeed());
-      const phase1 = bodyOf(
+      const phase1 = parseToolResult<any>(
         await harness.callTool('send_message', { workspace_id: WORKSPACE_ID, subject: 'Q', body: 'Hi' })
       );
       const grown = makeFeed() as any;
@@ -462,7 +469,7 @@ describe('messages tools', () => {
         body: 'Hi',
         confirmToken: phase1.confirmToken,
       });
-      expect(bodyOf(res).error).toBe('DRAFT_CHANGED');
+      expect(parseToolResult<any>(res).error).toBe('DRAFT_CHANGED');
       expect(posts()).toHaveLength(0);
     });
 
@@ -470,7 +477,7 @@ describe('messages tools', () => {
       process.env.MCP_CONFIRM_MODE = 'refuse';
       fakeClient.request.mockResolvedValue(makeFeed());
       const res = await harness.callTool('send_message', { workspace_id: WORKSPACE_ID, subject: 'Q', body: 'Hi' });
-      expect(bodyOf(res)).toMatchObject({ reason: 'confirmation-unsupported', dispatched: false });
+      expect(parseToolResult<any>(res)).toMatchObject({ reason: 'confirmation-unsupported', dispatched: false });
       expect(posts()).toHaveLength(0);
     });
 
@@ -496,7 +503,7 @@ describe('messages tools', () => {
       });
       try {
         const res = await accepted.callTool('send_message', { workspace_id: WORKSPACE_ID, subject: 'Q', body: 'Hi' });
-        expect(bodyOf(res).status).toBe('sent');
+        expect(parseToolResult<any>(res).status).toBe('sent');
         expect(posts()).toHaveLength(1);
       } finally {
         await accepted.close();
@@ -511,13 +518,13 @@ describe('messages tools', () => {
           .mockResolvedValueOnce(makeFeed())
           .mockResolvedValueOnce({ task_id: 'task_slow' })
           .mockResolvedValue([{ _id: 'task_slow', pending_task_state_cd: 1 }]);
-        const { result: res } = await callConfirmed(harness, 'send_message', {
+        const res = await callConfirmed(harness, 'send_message', {
           workspace_id: WORKSPACE_ID,
           subject: 'Q',
           body: 'Hi',
         });
         expect(res.isError).toBeFalsy();
-        const out = bodyOf(res);
+        const out = parseToolResult<any>(res);
         expect(out.status).toBe('pending');
         expect(out.task_id).toBe('task_slow');
         expect(out.warning).toMatch(/may still be delivered/i);
@@ -537,13 +544,13 @@ describe('messages tools', () => {
         .mockRejectedValueOnce(
           new clientModule.HoneyBookTimeoutError('POST /api/v2/client_pending_task', 30_000)
         );
-      const { result: res } = await callConfirmed(harness, 'send_message', {
+      const res = await callConfirmed(harness, 'send_message', {
         workspace_id: WORKSPACE_ID,
         subject: 'Q',
         body: 'Hi',
       });
       expect(res.isError).toBeFalsy();
-      const out = bodyOf(res);
+      const out = parseToolResult<any>(res);
       expect(out.status).toBe('unknown');
       expect(out.task_id).toBeNull();
       expect(out.warning).toMatch(/may have been queued/i);
@@ -558,14 +565,12 @@ describe('messages tools', () => {
         .mockResolvedValueOnce(makeFeed())
         .mockResolvedValueOnce({ task_id: 'task2' })
         .mockResolvedValueOnce([{ _id: 'task2', pending_task_state_cd: 2, pending_task_result: {} }]);
-      const { preview, result } = await callConfirmed(harness, 'send_message', {
-        workspace_id: WORKSPACE_ID,
-        body: 'Thanks!',
-        reply_to_message_id: 'item_email_checklist',
-      });
+      const args = { workspace_id: WORKSPACE_ID, body: 'Thanks!', reply_to_message_id: 'item_email_checklist' };
+      const preview = (await confirmPreview(harness, 'send_message', args)) as any;
+      const result = await harness.callTool('send_message', { ...args, confirmToken: preview.confirmToken });
       expect(preview.preview.subject).toBe('1 - 2 months Checklist');
       expect(preview.preview.reply_to).toBe('item_email_checklist');
-      expect(bodyOf(result).status).toBe('sent');
+      expect(parseToolResult<any>(result).status).toBe('sent');
       const body = fakeClient.request.mock.calls[2][2] as any;
       expect(body.task_data.subject).toBe('1 - 2 months Checklist');
       expect(body.task_data.feed_to_reply_id).toBe('item_email_checklist');
@@ -589,7 +594,7 @@ describe('messages tools', () => {
         .mockResolvedValueOnce(makeFeed())
         .mockResolvedValueOnce({ task_id: 'task3' })
         .mockResolvedValueOnce([{ _id: 'task3', pending_task_state_cd: 3, pending_task_error_message: 'Recipient bounced' }]);
-      const { result } = await callConfirmed(harness, 'send_message', { workspace_id: WORKSPACE_ID, subject: 's', body: 'x' });
+      const result = await callConfirmed(harness, 'send_message', { workspace_id: WORKSPACE_ID, subject: 's', body: 'x' });
       expect(result.isError).toBe(true);
       expect(textOf(result)).toMatch(/Recipient bounced/);
     });
@@ -608,7 +613,7 @@ describe('messages tools', () => {
             },
           },
         ]);
-      const { result } = await callConfirmed(harness, 'send_message', { workspace_id: WORKSPACE_ID, subject: 's', body: 'x' });
+      const result = await callConfirmed(harness, 'send_message', { workspace_id: WORKSPACE_ID, subject: 's', body: 'x' });
       expect(result.isError).toBe(true);
       expect(textOf(result)).toMatch(/invalid email/);
     });

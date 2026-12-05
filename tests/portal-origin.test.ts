@@ -20,7 +20,7 @@ const clientModule = await import('../src/client.js');
 const { registerInvoiceTools } = await import('../src/tools/invoices.js');
 const { registerContractTools } = await import('../src/tools/contracts.js');
 const { createTestHarness } = await import('@chrischall/mcp-utils/test');
-const { callConfirmed, restoreConfirmEnv, textOf } = await import('./confirm-helpers.js');
+const { callConfirmed, CONFIRM_ENV_KEYS, restoreEnvAfterEach, textOf } = await import('@chrischall/mcp-utils/test');
 
 const BAD_ORIGINS = [
   'https://evil.example/x',
@@ -109,12 +109,12 @@ describe('deep links refuse a stored session on a foreign host', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  restoreConfirmEnv();
+  restoreEnvAfterEach(CONFIRM_ENV_KEYS);
 
   it('pay_invoice', async () => {
     const harness = await createTestHarness((server) => registerInvoiceTools(server));
     try {
-      const { result } = await callConfirmed(harness, 'pay_invoice', { file_id: 'f1' });
+      const result = await callConfirmed(harness, 'pay_invoice', { file_id: 'f1' });
       expect(result.isError).toBe(true);
       expect(textOf(result)).toMatch(/not a HoneyBook vendor portal/i);
     } finally {
@@ -128,7 +128,7 @@ describe('deep links refuse a stored session on a foreign host', () => {
       .mockResolvedValue({ _id: 'f1', file_title: 'F', file_type: 'agreement' });
     const harness = await createTestHarness((server) => registerContractTools(server));
     try {
-      const { result } = await callConfirmed(harness, 'sign_contract', { file_id: 'f1' });
+      const result = await callConfirmed(harness, 'sign_contract', { file_id: 'f1' });
       expect(result.isError).toBe(true);
       expect(textOf(result)).toMatch(/not a HoneyBook vendor portal/i);
     } finally {
