@@ -5,6 +5,8 @@ import {
   asString,
   briefLine,
   briefResult,
+  briefWindowParams,
+  inBriefWindow,
   minifiedResult,
   schemaOrigin,
   toIsoDateUtc,
@@ -36,12 +38,27 @@ function isoDate(v: unknown): string | undefined {
 }
 
 /**
+ * `paid`, `pending` (HoneyBook is still settling it), `overdue` (unpaid past
+ * its due date, against `todayIso`) or `unpaid`.
+ */
+function paymentStatus(payment: Raw, todayIso: string): 'paid' | 'pending' | 'overdue' | 'unpaid' {
+  if (payment.is_paid) return 'paid';
+  if (payment.is_pending) return 'pending';
+  const due = isoDate(payment.due_date);
+  return due !== undefined && due < todayIso ? 'overdue' : 'unpaid';
+}
+
+/** The payment rows of one file; none when the file takes no payment. */
+function paymentsOf(file: Raw): Raw[] {
+  const payments = (file.payments_container as Raw | null | undefined)?.payments;
+  return Array.isArray(payments) ? (payments as Raw[]) : [];
+}
+
+/**
  * One payment as one brief line (`briefLine`: `title — <ISO date | no date> —
  * <status>`, at most 120 characters, the title shortened first and escaped
  * when it would read as a note). The title is the file it is on, the
- * payment's own description and its amount; the status is `paid`, `pending`
- * (HoneyBook is still settling it), `overdue` (unpaid past its due date,
- * against `todayIso`) or `unpaid`.
+ * payment's own description and its amount; the status is `paymentStatus`'s.
  */
 export function briefPaymentLine(file: Raw, payment: Raw, todayIso: string = today()): string {
   const fileTitle = asString(file.file_title, { trim: true });
@@ -50,15 +67,7 @@ export function briefPaymentLine(file: Raw, payment: Raw, todayIso: string = tod
   const currency = asString(file.currency, { trim: true });
   let title = [fileTitle, description].filter(Boolean).join(': ') || '(untitled)';
   if (amount !== undefined) title += ` (${amount}${currency ? ` ${currency}` : ''})`;
-  const due = isoDate(payment.due_date);
-  const status = payment.is_paid
-    ? 'paid'
-    : payment.is_pending
-      ? 'pending'
-      : due !== undefined && due < todayIso
-        ? 'overdue'
-        : 'unpaid';
-  return briefLine({ title, date: due, status });
+  return briefLine({ title, date: isoDate(payment.due_date), status: paymentStatus(payment, todayIso) });
 }
 
 /**
@@ -66,11 +75,21 @@ export function briefPaymentLine(file: Raw, payment: Raw, todayIso: string = tod
  * paid or not. `/workspaces/<id>/payments` returns the files with their
  * `payments_container`; the per-payment rows are trimmed to what a client
  * reads off the page (payout bookkeeping and reminder timestamps dropped).
+ *
+ * `start` / `end` keep the payments due in that range, both days included. The
+ * endpoint answers the whole schedule in one response and takes no date, so
+ * the filter is here, on the same `isoDate` the brief line prints. What is
+ * still owed and falls outside it (overdue, or with no due date) is counted
+ * rather than silently dropped.
  */
 export async function listPayments(
-  args: { workspace_id: string; origin?: string; view?: 'full' | 'brief' },
+  args: { workspace_id: string; origin?: string; view?: 'full' | 'brief'; start?: string; end?: string },
   projects?: ProjectDirectory | null
 ): Promise<ToolResult> {
+  const { start, end } = args;
+  if (start !== undefined && end !== undefined && start > end) {
+    throw new Error(`start (${start}) is after end (${end}); both are inclusive YYYY-MM-DD days.`);
+  }
   // A project label (from the enum published at start) names its workspace
   // and its portal; an explicit origin still wins.
   const target = projects ? projects.resolve(args.workspace_id) : { workspace_id: args.workspace_id };
@@ -80,24 +99,36 @@ export async function listPayments(
     'GET',
     apiPath`/api/v2/workspaces/${workspaceId}/payments`
   );
+  const workspaceFiles = res?.workspace_files ?? [];
+  const todayIso = today();
+  const ranged = start !== undefined || end !== undefined;
+  const inRange = (p: Raw) => inBriefWindow(isoDate(p.due_date), start, end);
+  const left = workspaceFiles.flatMap(paymentsOf).filter((p) => !inRange(p));
+  const overdueLeft = left.filter((p) => paymentStatus(p, todayIso) === 'overdue').length;
+  const undatedLeft = left.filter((p) => !p.is_paid && isoDate(p.due_date) === undefined).length;
+
   if (args.view === 'brief') {
-    const todayIso = today();
-    const lines = (res?.workspace_files ?? []).flatMap((f) => {
-      const container = (f.payments_container ?? null) as Raw | null;
-      const payments = Array.isArray(container?.payments) ? (container!.payments as Raw[]) : [];
-      return payments.map((p) => briefPaymentLine(f, p, todayIso));
-    });
+    const lines = workspaceFiles.flatMap((f) =>
+      paymentsOf(f)
+        .filter(inRange)
+        .map((p) => briefPaymentLine(f, p, todayIso))
+    );
+    const count = (n: number, what: string) => `${n} ${what} payment${n === 1 ? '' : 's'}`;
+    const header = [
+      ...(overdueLeft ? [`${count(overdueLeft, 'overdue')} due outside these dates, not shown`] : []),
+      ...(undatedLeft ? [`${count(undatedLeft, 'unpaid')} with no due date, not shown`] : []),
+    ];
     // File titles and payment descriptions are the vendor's text, so the lines
     // ride the fleet's untrusted-data envelope as `data: string[]`.
-    return briefResult(lines, { whoWrote: BRIEF_WHO_WROTE });
+    return briefResult(lines, { whoWrote: BRIEF_WHO_WROTE, header });
   }
   // Totals are kept PER CURRENCY: each file names its own, and a workspace
   // can mix them, so one bare number would be in no currency at all.
   const totals: Record<string, { paid: number; unpaid: number }> = {};
-  const files = (res?.workspace_files ?? []).map((f) => {
+  const files = workspaceFiles.map((f) => {
     const container = (f.payments_container ?? null) as Raw | null;
     const currency = typeof f.currency === 'string' && f.currency ? f.currency : 'unknown';
-    const payments = (Array.isArray(container?.payments) ? (container!.payments as Raw[]) : []).map((p) => {
+    const payments = paymentsOf(f).filter(inRange).map((p) => {
       const amount = asNumber(p.amount) ?? asNumber(p.grand_total) ?? 0;
       const t = (totals[currency] ??= { paid: 0, unpaid: 0 });
       if (p.is_paid) t.paid += amount;
@@ -127,7 +158,10 @@ export async function listPayments(
       payments,
     };
   });
-  return minifiedResult({ workspace_id: workspaceId, totals, files });
+  const range = ranged
+    ? { range: { start, end, overdue_not_shown: overdueLeft, undated_unpaid_not_shown: undatedLeft } }
+    : {};
+  return minifiedResult({ workspace_id: workspaceId, ...range, totals, files });
 }
 
 const WORKSPACE_DESC = 'The workspace _id (from list_projects).';
@@ -165,25 +199,29 @@ export function registerPaymentTools(server: McpServer, deps: HoneyBookDeps = {}
       description:
         'Payment schedule for a workspace — the portal\'s Payments tab: each file\'s payments with amount, ' +
         'due date, paid/pending state, how it was paid and the invoice number, plus paid/unpaid totals per currency. ' +
+        'With start and/or end, only the payments due on those days (totals included), plus a count of the ' +
+        'overdue and undated unpaid ones left out. ' +
         'To pay one, use pay_invoice.',
       inputSchema: z.object({
         workspace_id: workspaceIdArg(projects),
         origin: schemaOrigin.describe(
           'Portal origin (e.g. https://<vendor>.hbportal.co). Optional when only one session is active, or when workspace_id is a listed project name.'
         ),
+        ...briefWindowParams(),
         view: z
           .enum(['full', 'brief'])
           .optional()
           .describe(
             '"full" (default): the files, payments and per-currency totals. "brief": one line per payment — ' +
               'file: description (amount) — due <ISO date or "no date"> — <paid|pending|overdue|unpaid>, ' +
-              'inside the untrusted-data envelope as data: string[]; "-- none" when there is no payment.'
+              'inside the untrusted-data envelope as data: string[]; "-- none" when there is no payment, and other "-- " lines count what start/end left out.'
           ),
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
       _meta: moneyMeta('whats-due', {
         canonical: true,
         subject: 'workspace_id',
+        when: { start: 'start', end: 'end' },
         aliases: ['payments', 'payment due', 'what do i owe', 'deposit', 'balance due', 'installment', 'vendor bill'],
       }),
     },

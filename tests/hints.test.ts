@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   createTestHarness,
+  expectCanonicalReadContract,
   expectMintHintContract,
   listRegisteredTools,
   mintHintReport,
@@ -96,14 +97,14 @@ describe('_meta.mint on the served tool list', () => {
       intent: 'whats-due',
       canonical: true,
       subject: 'workspace_id',
+      when: { start: 'start', end: 'end' },
       aliases: ['payments', 'payment due', 'what do i owe', 'deposit', 'balance due', 'installment', 'vendor bill'],
     });
   });
 
-  it('every canonical read accepts view: "brief"', async () => {
-    for (const t of (await served()).filter((x) => x._meta?.mint?.canonical === true)) {
-      expect(t.inputSchema.properties?.view?.enum, t.name).toContain('brief');
-    }
+  it('every canonical read has a recorded decision: ranged or standing', async () => {
+    // Payments carry a due date each, so "what's due this week" is a real range.
+    expectCanonicalReadContract(await served(), { list_payments: 'ranged' });
   });
 });
 
@@ -199,6 +200,128 @@ describe('list_payments view: "brief"', () => {
     const long = briefPaymentLine({ file_title: '-- ' + 'Y'.repeat(200) }, {}, '2026-03-01');
     expect(long.startsWith('\\-- Y')).toBe(true);
     expect(long.length).toBeLessThanOrEqual(120);
+  });
+});
+
+describe('list_payments start / end', () => {
+  let request: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 4, 20, 12) });
+    request = vi.fn();
+    vi.spyOn(clientModule, 'getActiveClient').mockResolvedValue({ request } as unknown as clientModule.HoneyBookClient);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const row = (count_description: string, due_date: string | null, extra: Record<string, unknown> = {}) => ({
+    _id: count_description,
+    count_description,
+    due_date,
+    amount: 100,
+    is_paid: false,
+    ...extra,
+  });
+  const files = (...payments: unknown[]) => ({
+    workspace_files: [{ _id: 'f1', file_title: 'Gala', currency: 'USD', payments_container: { payments } }],
+  });
+  const SCHEDULE = files(
+    row('before', '2026-05-31T00:00:00.000+00:00'),
+    row('first day', '2026-06-01T00:00:00.000+00:00'),
+    row('last day', '2026-06-30T00:00:00.000+00:00', { is_paid: true }),
+    row('after', '2026-07-01')
+  );
+
+  async function call(args: Record<string, unknown>, body: unknown) {
+    request.mockResolvedValue(body);
+    const h = await createTestHarness((server) => {
+      for (const register of registrars) register(server, { projects: null });
+    });
+    try {
+      return (await h.callTool('list_payments', { workspace_id: 'ws_1', ...args })) as {
+        isError?: boolean;
+        content: Array<{ text: string }>;
+      };
+    } finally {
+      await h.close();
+    }
+  }
+  const brief = async (args: Record<string, unknown>, body: unknown): Promise<string[]> =>
+    JSON.parse((await call({ view: 'brief', ...args }, body)).content[0].text).data;
+
+  it('keeps both inclusive ends and leaves out the days either side, with one unchanged request', async () => {
+    expect(await brief({ start: '2026-06-01', end: '2026-06-30' }, SCHEDULE)).toEqual([
+      'Gala: first day (100 USD) — 2026-06-01 — unpaid',
+      'Gala: last day (100 USD) — 2026-06-30 — paid',
+    ]);
+    expect(request.mock.calls).toEqual([['GET', '/api/v2/workspaces/ws_1/payments']]);
+  });
+
+  it('leaves an omitted end open', async () => {
+    expect(await brief({ start: '2026-07-01' }, SCHEDULE)).toEqual(['Gala: after (100 USD) — 2026-07-01 — unpaid']);
+    expect(await brief({ end: '2026-05-31' }, SCHEDULE)).toEqual(['Gala: before (100 USD) — 2026-05-31 — unpaid']);
+  });
+
+  it('notes the overdue and the undated open payments the range leaves out, not the paid ones', async () => {
+    const body = files(
+      row('late', '2026-05-19'),
+      row('late but paid', '2026-05-01', { is_paid: true }),
+      row('settling', '2026-05-02', { is_pending: true }),
+      row('due today', '2026-05-20'),
+      row('someday', null),
+      row('someday too', null),
+      row('undated paid', null, { is_paid: true })
+    );
+    const notes = [
+      '-- 1 overdue payment due outside these dates, not shown',
+      '-- 2 unpaid payments with no due date, not shown',
+    ];
+    expect(await brief({ start: '2026-06-01', end: '2026-06-30' }, body)).toEqual([...notes, '-- none']);
+    // A window in the past leaves out what fell overdue after it too.
+    expect(await brief({ end: '2026-05-10' }, body)).toEqual([
+      ...notes,
+      'Gala: late but paid (100 USD) — 2026-05-01 — paid',
+      'Gala: settling (100 USD) — 2026-05-02 — pending',
+    ]);
+    // An overdue payment INSIDE the range is a line, not a note.
+    expect(await brief({ start: '2026-05-19', end: '2026-05-19' }, body)).toEqual([
+      notes[1],
+      'Gala: late (100 USD) — 2026-05-19 — overdue',
+    ]);
+  });
+
+  it('with no dates lists everything, with no note', async () => {
+    expect(await brief({}, files(row('late', '2026-05-19'), row('someday', null)))).toEqual([
+      'Gala: late (100 USD) — 2026-05-19 — overdue',
+      'Gala: someday (100 USD) — no date — unpaid',
+    ]);
+  });
+
+  it('applies to the full view too: payments and totals for the range, and what it left out', async () => {
+    const body = files(
+      row('late', '2026-05-19'),
+      row('first day', '2026-06-01'),
+      row('last day', '2026-06-30', { is_paid: true }),
+      row('someday', null)
+    );
+    const full = JSON.parse((await call({ start: '2026-06-01', end: '2026-06-30' }, body)).content[0].text);
+    expect(full.range).toEqual({ start: '2026-06-01', end: '2026-06-30', overdue_not_shown: 1, undated_unpaid_not_shown: 1 });
+    expect(full.totals).toEqual({ USD: { paid: 100, unpaid: 100 } });
+    expect(full.files[0].payments.map((p: { _id: string }) => p._id)).toEqual(['first day', 'last day']);
+
+    const all = JSON.parse((await call({}, body)).content[0].text);
+    expect(Object.keys(all)).toEqual(['workspace_id', 'totals', 'files']);
+    expect(all.files[0].payments).toHaveLength(4);
+  });
+
+  it('refuses a range that ends before it starts, and a date that is not YYYY-MM-DD', async () => {
+    const inverted = await call({ start: '2026-06-30', end: '2026-06-01' }, SCHEDULE);
+    expect(inverted.isError).toBe(true);
+    expect(inverted.content[0].text).toMatch(/start .*2026-06-30.* after end/);
+    expect((await call({ start: '06/01/2026' }, SCHEDULE)).isError).toBe(true);
+    expect(request).not.toHaveBeenCalled();
   });
 });
 

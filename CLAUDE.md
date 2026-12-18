@@ -309,7 +309,10 @@ publishes to npm with provenance, and pushes to the MCP Registry.
   is a plain zod enum rather than `viewParam`.
 - **Context-group hints.** Every tool but the healthcheck carries
   `_meta.mint` (`src/tools/hints.ts` `moneyMeta`, group `money`);
-  `list_payments` is the one canonical read (what's due). Its `workspace_id`
+  `list_payments` is the one canonical read (what's due), recorded as RANGED:
+  `start`/`end` filter here, on the date the line prints, because the endpoint
+  takes no date and answers the whole schedule; unpaid payments left out
+  (overdue or undated) are counted in a note. Its `workspace_id`
   publishes the project names as an enum, listed ONCE at start across every
   portal session (`src/tools/project-labels.ts`, bounded at 5 s, no enum when
   it fails or finds nothing). `tests/hints.test.ts` asserts the contract on
