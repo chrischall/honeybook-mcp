@@ -147,7 +147,7 @@ Tools that touch a vendor accept an optional `origin` argument (e.g. `https://ac
 | `list_tasks`           | Tasks the vendor assigned you, with counts                | Auto       |
 | `list_notes`           | Notes the vendor shared                                   | Auto       |
 | `list_attachments`     | Loose images, files and bookmarks in a workspace          | Auto       |
-| `list_payments`        | Payment schedule with paid/unpaid totals                  | Auto       |
+| `list_payments`        | Payment schedule with paid/unpaid totals, optionally for a due-date range (`start` / `end`) | Auto       |
 
 `send_message` is the one tool that acts on your behalf: it creates the same
 `send_workspace_message` job the portal's Activity composer creates and waits

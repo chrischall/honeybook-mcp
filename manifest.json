@@ -162,7 +162,7 @@
     },
     {
       "name": "list_payments",
-      "description": "Payment schedule with paid/unpaid totals"
+      "description": "Payment schedule with paid/unpaid totals, optionally for a due-date range"
     },
     {
       "name": "honeybook_healthcheck",

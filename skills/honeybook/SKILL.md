@@ -83,7 +83,7 @@ Results that carry third-party text say so up front. Names, messages, titles, de
 - `list_tasks` — Tasks assigned to you with today/this-week/overdue counts and task groups
 - `list_notes` — Notes the vendor shared (meeting notes, AI recaps)
 - `list_attachments` — Loose images, files and bookmarks (not contracts/invoices — those are workspace files)
-- `list_payments(workspace_id, view?)` — Every payment on every file in a workspace, with paid/unpaid totals; `workspace_id` also takes a project name as listed in its schema; `view="brief"` answers one line per payment
+- `list_payments(workspace_id, start?, end?, view?)` — Every payment on every file in a workspace, with paid/unpaid totals; `workspace_id` also takes a project name as listed in its schema; `start` / `end` (`YYYY-MM-DD`, both included, either alone) keep the payments due on those days and count the overdue and undated unpaid ones left out; `view="brief"` answers one line per payment
 
 ## Response shape (`view`)
 
@@ -160,6 +160,7 @@ shape legible.
 - **"Reply to Ivy and ask about the rehearsal"** → `list_messages` (find the message) → `send_message` with `reply_to_message_id` → show the user the preview → once they approve, re-run with the same arguments plus the returned `confirmToken` (on a client that shows a confirmation prompt, the prompt replaces these two steps, unless the server sets `MCP_CONFIRM_ELICITATION=off`)
 - **"When is my next Zoom with the planner?"** → `list_meetings`; the join link and password are in the row
 - **"What have I paid and what's left?"** → `list_payments` (`totals.paid` / `totals.unpaid`); to pay one, `pay_invoice`
+- **"What's due this month?"** → `list_payments` with `start` and `end`; mention `range.overdue_not_shown` / `range.undated_unpaid_not_shown` when they are not 0
 - **"Do I have anything to do?"** → `list_tasks` (`counts.overdue`, `counts.today`)
 
 ## In context groups
@@ -172,7 +173,9 @@ a lapsed session publishes no names and the tool still takes a workspace id —
 and `view: "brief"` answers `<file>: <payment> (<amount>) — <ISO date | no date>
 — <paid|pending|overdue|unpaid>` per payment, inside the untrusted-data
 envelope as `data: string[]` (the titles are the vendor's text), or the single
-note line `-- none` when there is no payment. Nothing here is canonical for what's new or
+note line `-- none` when there is no payment. `start` / `end` narrow it to the
+days asked about; unpaid payments that range leaves out (overdue, or with no due
+date) are counted in a `-- ` note line. Nothing here is canonical for what's new or
 what's on: `list_messages` (new) and `list_meetings` (on) carry those intents
 but need a workspace and are read on request. A compound ask looks like "what
 do I still owe the vendors, and anything due at school?" — the money group
