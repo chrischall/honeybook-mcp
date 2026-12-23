@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.5.1](https://github.com/chrischall/honeybook-mcp/compare/v1.5.0...v1.5.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** bump @chrischall/mcp-utils to 3.17.1 ([#322](https://github.com/chrischall/honeybook-mcp/issues/322)) ([f301c1f](https://github.com/chrischall/honeybook-mcp/commit/f301c1f04587b60332c428de06b6de823b33b116))
+* **deps:** bump the MCP SDK to 2.6.0 ([#323](https://github.com/chrischall/honeybook-mcp/issues/323)) ([897d756](https://github.com/chrischall/honeybook-mcp/commit/897d756fd07bd129f5106e3570d808f1e4bc7c2a))
+
+
+### Documentation
+
+* **skills:** regenerate the setup section(s) of SKILL.md ([#319](https://github.com/chrischall/honeybook-mcp/issues/319)) ([2b3bbe0](https://github.com/chrischall/honeybook-mcp/commit/2b3bbe080a540f7d460de3316bcda048ad1188c0))
+
 ## [1.5.0](https://github.com/chrischall/honeybook-mcp/compare/v1.4.0...v1.5.0) (2026-12-18)
 
 
