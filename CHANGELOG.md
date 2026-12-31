@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.2](https://github.com/chrischall/honeybook-mcp/compare/v1.5.1...v1.5.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** bump @chrischall/mcp-utils to 3.17.2 and fetchproxy to 3.10.1 ([#327](https://github.com/chrischall/honeybook-mcp/issues/327)) ([2839e83](https://github.com/chrischall/honeybook-mcp/commit/2839e8368aea9b0ee8ea6039f946c766137fb17d))
+* **deps:** bump the production-dependencies group with 2 updates ([#325](https://github.com/chrischall/honeybook-mcp/issues/325)) ([70a3c22](https://github.com/chrischall/honeybook-mcp/commit/70a3c224bf73649939131c5c2f21178966adeee7))
+
 ## [1.5.1](https://github.com/chrischall/honeybook-mcp/compare/v1.5.0...v1.5.1) (2026-12-23)
 
 
